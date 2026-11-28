@@ -5,14 +5,7 @@
   --st-todo: #d03b3b; --st-wait: #fab219; --st-done: #0ca30c;
   --r: 12px; --hdr: 52px; --tab: 58px;
   --safe-b: env(safe-area-inset-bottom, 0px); --safe-t: env(safe-area-inset-top, 0px);
-  color-scheme: light;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #121211; --card: #1c1c1b; --ink: #f0efe9; --ink2: #c4c3bb; --muted: #94938b; --line: #2f2f2c;
-    --pri: #5b9bd5; --pri-ink: #0b0b0b; --pri-soft: #1d2b3a; --bad: #ff7b6b; --ok: #4cc94c; --warn-bg: #3a2f10; --warn-ink: #ffd77a;
-    color-scheme: dark;
-  }
+  color-scheme: only light;
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body { margin: 0; background: var(--bg); color: var(--ink); }
@@ -116,7 +109,6 @@ fieldset.card { margin: 12px 0; } legend { font-size: 13px; color: var(--muted);
 
 .pill { flex: none; font-size: 12px; padding: 3px 9px; border-radius: 999px; font-weight: 600; background: var(--line); color: var(--ink2); white-space: nowrap; }
 .pill.todo { background: #fbe3e1; color: #9e2a22; } .pill.wait { background: #fff1cf; color: #6e4c00; } .pill.done { background: #dcf3dc; color: #1a5e1a; }
-@media (prefers-color-scheme: dark) { .pill.todo { background: #4a1f1c; color: #ffb3aa; } .pill.wait { background: #4a3a10; color: #ffe08a; } .pill.done { background: #183d18; color: #9be09b; } }
 
 /* detail */
 .dhead { display: flex; gap: 10px; align-items: center; margin: 4px 0 10px; font-size: 17px; flex-wrap: wrap; }
