@@ -243,16 +243,18 @@ export function Chips({ options, value, onChange, allowEmpty }) {
 export function Empty({ children }) { return <div class="empty">{children}</div>; }
 
 // 照片縮圖：沒有現成網址時，用 photos action 批次載入（每次最多 20 張，只載入捲到畫面上的）
+// 網頁只顯示縮圖（清單 200px、明細 600px、點開放大 1600px）；Drive 原檔不變，PDF 報告由後端另外抓。
+export const PHOTO_SIZE = { list: 200, detail: 600, zoom: 1600 };
 // 照片不存到手機（使用者決定只下載文字）：離線或載入失敗時顯示提示，恢復網路後自動重新載入。
 import { call } from './api.js';
 const OFFLINE = Symbol('offline');
 const photoCache = new Map();
 let pendingIds = new Map(), timer = null;
 // 照片ID 可能是 AppSheet 路徑字串（各工地可能重複），快取與請求都以「工地ID + 照片ID」區分
-function requestPhoto(id) {
+export function requestPhoto(id, size = PHOTO_SIZE.list) {
   if (!navigator.onLine) return Promise.resolve(OFFLINE);
   const siteId = getState().site?.工地ID || '';
-  const key = siteId + '|' + id;
+  const key = size + '|' + siteId + '|' + id;
   if (photoCache.has(key)) return photoCache.get(key);
   const p = new Promise(resolve => { pendingIds.set(key, resolve); });
   photoCache.set(key, p);
@@ -262,29 +264,35 @@ function requestPhoto(id) {
 }
 async function flushPhotos() {
   const batch = pendingIds; pendingIds = new Map();
-  // 依工地分組，每次最多 20 張
-  const bySite = new Map();
+  // 依尺寸＋工地分組，每次最多 20 張；各批同時送出（最多 3 批），不再一批等一批
+  const groups = new Map();
   for (const key of batch.keys()) {
-    const i = key.indexOf('|'), s = key.slice(0, i);
-    if (!bySite.has(s)) bySite.set(s, []);
-    bySite.get(s).push(key);
+    const [size, siteId] = key.split('|', 2), g = size + '|' + siteId;
+    if (!groups.has(g)) groups.set(g, { size: Number(size), siteId, keys: [] });
+    groups.get(g).keys.push(key);
   }
-  for (const [siteId, keys] of bySite) {
-    for (let i = 0; i < keys.length; i += 20) {
-      const chunk = keys.slice(i, i + 20);
-      const ids = chunk.map(k => k.slice(k.indexOf('|') + 1));
+  const jobs = [];
+  for (const { size, siteId, keys } of groups.values()) {
+    for (let i = 0; i < keys.length; i += 20) jobs.push({ size, siteId, chunk: keys.slice(i, i + 20) });
+  }
+  const idOf = k => k.split('|').slice(2).join('|');
+  const worker = async () => {
+    for (let job; (job = jobs.shift());) {
+      const { size, siteId, chunk } = job;
+      const ids = chunk.map(idOf);
       try {
-        const r = await call('photos', { 檔案ID: ids, 尺寸: 400, 工地ID: siteId || undefined });
+        const r = await call('photos', { 檔案ID: ids, 尺寸: size, 工地ID: siteId || undefined });
         chunk.forEach((k, j) => { const u = r[ids[j]] || null; photoCache.set(k, Promise.resolve(u)); batch.get(k)(u); });
       } catch (e) {
         // 連線問題：不快取，之後恢復網路會重試
         chunk.forEach(k => { photoCache.delete(k); batch.get(k)(e && e.network ? OFFLINE : null); });
       }
     }
-  }
+  };
+  await Promise.all([worker(), worker(), worker()]);
 }
 const isRemote = u => typeof u === 'string' && /^https?:/i.test(u);
-export function Thumb({ url, fileId, cls: c = 'thumb' }) {
+export function Thumb({ url, fileId, cls: c = 'thumb', size }) {
   const ref = useRef();
   const online = useStore(s => s.online);
   const [src, setSrc] = useState(url || null);
@@ -303,7 +311,7 @@ export function Thumb({ url, fileId, cls: c = 'thumb' }) {
     const io = new IntersectionObserver(es => {
       if (es.some(e => e.isIntersecting)) {
         io.disconnect();
-        requestPhoto(fileId).then(u => { if (!live) return; if (u === OFFLINE) { setOff(true); setSrc(null); } else { setSrc(u); setOff(false); if (!u) setFail(true); } });
+        requestPhoto(fileId, size || (c === 'thumb' ? PHOTO_SIZE.list : PHOTO_SIZE.detail)).then(u => { if (!live) return; if (u === OFFLINE) { setOff(true); setSrc(null); } else { setSrc(u); setOff(false); if (!u) setFail(true); } });
       }
     }, { rootMargin: '200px' });
     io.observe(ref.current);
