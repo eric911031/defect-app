@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'preact/hooks';
 import { useStore, toast } from '../store.js';
-import { Header, Spinner, StatusPill, PhotoInput, GpsLine, useGps, Modal, CodePicker, Chips, Thumb } from '../components.jsx';
+import { Header, Spinner, StatusPill, PhotoInput, GpsLine, useGps, Modal, CodePicker, Chips, Thumb, PHOTO_SIZE, requestPhoto } from '../components.jsx';
 import { call, errText } from '../api.js';
 import { codeText } from '../data.js';
 import { enqueue, flush, enqueueAndSend } from '../queue.js';
@@ -17,7 +17,7 @@ export function useDefect(id) {
     setD(null); setErr('');
     let live = true;
     const tryLocal = async () => { const c = await cachedDefect(id); if (c && live) { setD(c._pending === '登記' ? c : { ...c, 離線: true }); return true; } return false; };
-    call('getDefect', { 缺失ID: id }).then(async x => live && setD(await withPendingFix(x))).catch(async e => {
+    call('getDefect', { 缺失ID: id, 照片尺寸: PHOTO_SIZE.detail }).then(async x => live && setD(await withPendingFix(x))).catch(async e => {
       // 離線時改用離線資料／清單快取，讓改善者仍可拍照回報（照片稍後補送）
       // 還沒上傳的登記在伺服器上找不到（NOT_FOUND）：顯示手機上的版本
       if ((e.network || e.code === 'NOT_FOUND') && await tryLocal()) return;
@@ -28,17 +28,30 @@ export function useDefect(id) {
   return { d, setD, err };
 }
 
+// 明細頁照片用 600px 縮圖；點開放大時先顯示同一張，再向後端要 1600px 換上（原檔與 PDF 報告不受影響）
 export function Photos({ d }) {
-  const [zoom, setZoom] = useState(null);
+  const [zoom, setZoom] = useState(null); // { src, fileId }
   const before = d.改善前照片網址 || d.改善前縮圖網址;
   const after = d.改善後照片網址;
+  const open = (url, fileId) => e => { const src = url || e.target.src; if (src && src.startsWith && !src.endsWith('/')) setZoom({ src, fileId }); };
   return (
     <div class="pair">
-      <figure onClick={e => setZoom(before || e.target.src)}>{before || d.改善前照片ID ? <Thumb url={before} fileId={d.改善前照片ID} cls="pimg" /> : <div class="nophoto">無照片</div>}<figcaption>改善前</figcaption></figure>
-      <figure onClick={e => setZoom(after || e.target.src)}>{after || d.改善後照片ID ? <Thumb url={after} fileId={d.改善後照片ID} cls="pimg" /> : <div class="nophoto">尚未改善</div>}<figcaption>改善後</figcaption></figure>
-      {zoom && zoom.startsWith && !zoom.endsWith('/') && <div class="zoom" onClick={() => setZoom(null)}><img src={zoom} alt="" /></div>}
+      <figure onClick={open(before, d.改善前照片ID)}>{before || d.改善前照片ID ? <Thumb url={before} fileId={d.改善前照片ID} cls="pimg" /> : <div class="nophoto">無照片</div>}<figcaption>改善前</figcaption></figure>
+      <figure onClick={open(after, d.改善後照片ID)}>{after || d.改善後照片ID ? <Thumb url={after} fileId={d.改善後照片ID} cls="pimg" /> : <div class="nophoto">尚未改善</div>}<figcaption>改善後</figcaption></figure>
+      {zoom && <Zoom {...zoom} onClose={() => setZoom(null)} />}
     </div>
   );
+}
+
+function Zoom({ src, fileId, onClose }) {
+  const [big, setBig] = useState(null);
+  useEffect(() => {
+    let live = true;
+    // 本機照片（data: 且非後端縮圖）或沒有檔案ID：直接用目前這張
+    if (fileId && navigator.onLine) requestPhoto(fileId, PHOTO_SIZE.zoom).then(u => { if (live && typeof u === 'string') setBig(u); }).catch(() => {});
+    return () => { live = false; };
+  }, [fileId]);
+  return <div class="zoom" onClick={onClose}><img src={big || src} alt="" />{!big && fileId && navigator.onLine && <span class="zoom-hint">載入高畫質…</span>}</div>;
 }
 
 export function Detail({ id }) {
