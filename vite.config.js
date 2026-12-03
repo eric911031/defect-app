@@ -59,6 +59,10 @@ export default defineConfig({
         ]
       },
       workbox: {
+        // 新版下載好就立刻接手（不再卡在「等待啟用」：iOS 主畫面 App 很少真的關掉，舊版會一直跑）
+        skipWaiting: true,
+        clientsClaim: true,
+        cleanupOutdatedCaches: true,
         globPatterns: ['**/*.{js,css,html,png,svg}'],
         navigateFallback: 'index.html',
         // 後端 API 與 Google 登入一律走網路，不快取
