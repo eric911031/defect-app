@@ -11,16 +11,20 @@ import { errText } from '../api.js';
 
 const natural = (a, b) => String(a).localeCompare(String(b), 'zh', { numeric: true });
 
+// 進明細再按上一頁回來時，保留展開的樓層、篩選與捲動位置（同一工地、同一次開啟 App 內有效）
+const keep = { siteId: null, open: {}, bld: '', floorF: '', q: '', back: null };
+const kept = (siteId, k, dflt) => (keep.siteId === siteId ? keep[k] : dflt);
+
 export function List() {
   const { site, user, online } = useStore();
   const fixer = user.角色 === '改善者';
   const [status, setStatus] = useState(() => sessionStorage.getItem('listStatus') || '未改善');
-  const [bld, setBld] = useState('');
-  const [floorF, setFloorF] = useState('');
-  const [q, setQ] = useState('');
+  const [bld, setBld] = useState(() => kept(site.工地ID, 'bld', ''));
+  const [floorF, setFloorF] = useState(() => kept(site.工地ID, 'floorF', ''));
+  const [q, setQ] = useState(() => kept(site.工地ID, 'q', ''));
   const [res, setRes] = useState(null);
   const [err, setErr] = useState('');
-  const [open, setOpen] = useState({});
+  const [open, setOpen] = useState(() => kept(site.工地ID, 'open', {}));
   const [tick, setTick] = useState(0);
   const ro = isReadOnly(site);
   // 舊建案全部已結案，預設看全部
@@ -86,6 +90,22 @@ export function List() {
   }, [parsed, bld, floorF, q]);
   const many = groups.arr.length > 6 && !q && !floorF;
 
+  // 記住目前狀態；換工地就重來
+  useEffect(() => { Object.assign(keep, { siteId: site.工地ID, open, bld, floorF, q }); }, [site.工地ID, open, bld, floorF, q]);
+  // 從明細回來：資料一畫出來就捲回原本位置（只做一次）；
+  // 以點進去的那一筆為準對齊（上方提示列有無都不會偏），找不到才用原本的捲動量
+  const restore = useRef(keep.siteId === site.工地ID ? keep.back : null);
+  useEffect(() => {
+    keep.back = null;
+    const b = restore.current;
+    if (!b || !res) return;
+    restore.current = null;
+    requestAnimationFrame(() => {
+      const el = [...document.querySelectorAll('button.row.defect[data-id]')].find(e => e.dataset.id === b.id);
+      window.scrollTo(0, el ? window.scrollY + el.getBoundingClientRect().top - b.top : b.y);
+    });
+  }, [res]);
+
   return (
     <>
       <Header title={fixer ? '待改善' : '缺失清單'} />
@@ -111,7 +131,7 @@ export function List() {
               {isOpen && f.units.map(u => (
                 <div class="unit">
                   <div class="unit-hdr"><b>{u.name}</b><span class="muted small">{u.list.length} 筆</span></div>
-                  <ul class="list">{u.list.map(d => <DefectRow d={d} />)}</ul>
+                  <ul class="list">{u.list.map(d => <DefectRow d={d} onOpen={e => { keep.back = { id: d.缺失ID, top: e.currentTarget.getBoundingClientRect().top, y: window.scrollY }; }} />)}</ul>
                 </div>
               ))}
             </section>
@@ -122,11 +142,11 @@ export function List() {
   );
 }
 
-export function DefectRow({ d }) {
+export function DefectRow({ d, onOpen }) {
   const text = d.代碼內容 || codeText(d.代碼);
   return (
     <li>
-      <button class="row defect" onClick={() => go('/defect/' + encodeURIComponent(d.缺失ID))}>
+      <button class="row defect" data-id={d.缺失ID} onClick={e => { onOpen && onOpen(e); go('/defect/' + encodeURIComponent(d.缺失ID)); }}>
         <Thumb url={d.改善前縮圖網址} fileId={d.改善前照片ID} />
         <span class="dinfo">
           {d._pending && <span class={'tag-pending' + (d._conflict ? ' conflict' : '')}>{d._conflict ? '衝突・請處理' : '待上傳・' + d._pending}</span>}
