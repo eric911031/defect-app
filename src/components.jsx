@@ -244,7 +244,7 @@ export function Empty({ children }) { return <div class="empty">{children}</div>
 
 // 照片：漸進式載入。
 //   清單：100px 小縮圖，第一次從後端抓，之後存在手機（IndexedDB），再開清單直接顯示、不必等網路。
-//   明細：先顯示同一張小縮圖（模糊），再換 600px；點開放大才抓 1600px。
+//   明細：先顯示同一張小縮圖，背景抓 600px 到了再換上；點開放大才抓 1600px。
 // Drive 原檔不變，PDF 報告由後端另外抓。小縮圖在登出／換帳號時跟其他快取一起清掉。
 export const PHOTO_SIZE = { list: 100, detail: 600, zoom: 1600 };
 import { call } from './api.js';
@@ -323,21 +323,20 @@ async function flushPhotos() {
   await Promise.all([worker(), worker(), worker(), worker()]);
 }
 const isRemote = u => typeof u === 'string' && /^https?:/i.test(u);
-export function Thumb({ url, fileId, cls: c = 'thumb', size, hold }) {
+export function Thumb({ url, fileId, cls: c = 'thumb', size }) {
   const ref = useRef();
   const online = useStore(s => s.online);
   const big = c !== 'thumb';
   const want = size || (big ? PHOTO_SIZE.detail : PHOTO_SIZE.list);
-  // 大圖還沒到之前，先用手機上的小縮圖頂著（模糊顯示）
+  // 大圖還沒到之前，先用手機上的小縮圖頂著
   const [src, setSrc] = useState(url || (big && fileId ? tinyPhoto(fileId) : null));
-  const [blur, setBlur] = useState(!url);
   const [off, setOff] = useState(false);   // 離線中，照片需連線
   const [fail, setFail] = useState(false); // 有網路但載不到
   useEffect(() => {
     setFail(false);
     if (url) {
       // 遠端網址離線時載不到；本機（data:）照片照常顯示
-      setSrc(url); setBlur(false); setOff(isRemote(url) && !navigator.onLine);
+      setSrc(url); setOff(isRemote(url) && !navigator.onLine);
       return;
     }
     if (!fileId || !ref.current) return;
@@ -345,8 +344,7 @@ export function Thumb({ url, fileId, cls: c = 'thumb', size, hold }) {
     let live = true, gotBig = false;
     if (big) {
       // 明細：小縮圖馬上顯示（手機上有就不用等網路），大圖到了再換上
-      requestPhoto(fileId, PHOTO_SIZE.list).then(u => { if (live && !gotBig && typeof u === 'string') { setSrc(u); setBlur(true); } });
-      if (hold) return () => { live = false; };
+      requestPhoto(fileId, PHOTO_SIZE.list).then(u => { if (live && !gotBig && typeof u === 'string') setSrc(u); });
     }
     const io = new IntersectionObserver(es => {
       if (es.some(e => e.isIntersecting)) {
@@ -354,16 +352,16 @@ export function Thumb({ url, fileId, cls: c = 'thumb', size, hold }) {
         requestPhoto(fileId, want).then(u => {
           if (!live) return;
           if (u === OFFLINE) { setOff(!big || !tinyPhoto(fileId)); if (!big) setSrc(null); }
-          else if (u) { gotBig = true; setSrc(u); setBlur(false); setOff(false); }
+          else if (u) { gotBig = true; setSrc(u); setOff(false); }
           else if (!big || !tinyPhoto(fileId)) { setSrc(null); setFail(true); }
         });
       }
     }, { rootMargin: '300px' });
     io.observe(ref.current);
     return () => { live = false; io.disconnect(); };
-  }, [url, fileId, online, hold]);
+  }, [url, fileId, online]);
   if (!url && !fileId) return <span class={c + ' none'}>無照片</span>;
   if (off) return <span ref={ref} class={c + ' none off'} title="離線中，照片需連線才能顯示">{big ? '離線中，照片需連線才能顯示' : '離線'}</span>;
-  if (src) return <img ref={ref} class={c + (big && blur ? ' blur' : '')} src={src} alt="" onError={() => { if (!navigator.onLine) setOff(true); else { setSrc(null); setFail(true); } }} />;
+  if (src) return <img ref={ref} class={c} src={src} alt="" onError={() => { if (!navigator.onLine) setOff(true); else { setSrc(null); setFail(true); } }} />;
   return <span ref={ref} class={c + ' none'}>{fail ? (big ? '照片載入失敗' : '失敗') : '…'}</span>;
 }

@@ -224,6 +224,3 @@ select.chip.sel.on { background-color: var(--pri); color: var(--pri-ink); border
 .tag-pending.conflict { background: var(--bad); color: #fff; }
 .del-row { margin-top: 28px; }
 
-/* 漸進式照片：小縮圖先顯示（模糊），大圖到了再換上 */
-.pair img.blur, .ref img.blur { filter: blur(6px); transform: scale(1.04); }
-.pair figure, .ref { overflow: hidden; }

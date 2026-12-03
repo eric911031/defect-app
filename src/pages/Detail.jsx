@@ -18,9 +18,10 @@ export function useDefect(id) {
     let live = true;
     let fresh = false;
     const tryLocal = async () => { const c = await cachedDefect(id); if (c && live) { setD(c._pending === '登記' ? c : { ...c, 離線: true }); return true; } return false; };
-    // 先用手機上的資料立刻顯示（照片用小縮圖），伺服器的最新資料到了再換上
-    if (navigator.onLine) cachedDefect(id).then(c => { if (c && live && !fresh) setD(c._pending === '登記' ? c : { ...c, _preview: true }); }).catch(() => {});
-    call('getDefect', { 缺失ID: id, 照片尺寸: PHOTO_SIZE.detail }).then(async x => { fresh = true; live && setD(await withPendingFix(x)); }).catch(async e => {
+    // 先用手機上的資料立刻顯示、可直接操作（送出時都帶「更新時間」，被別人改過會回衝突），伺服器的最新資料到了再換上
+    // 照片不跟著 getDefect 等：只要 100px（後端通常已有快取），600px 由照片元件在背景另外抓
+    if (navigator.onLine) cachedDefect(id).then(c => { if (c && live && !fresh) setD(c); }).catch(() => {});
+    call('getDefect', { 缺失ID: id, 照片尺寸: PHOTO_SIZE.list }).then(async x => { fresh = true; live && setD(await withPendingFix(x)); }).catch(async e => {
       fresh = true;
       // 離線時改用離線資料／清單快取，讓改善者仍可拍照回報（照片稍後補送）
       // 還沒上傳的登記在伺服器上找不到（NOT_FOUND）：顯示手機上的版本
@@ -35,13 +36,14 @@ export function useDefect(id) {
 // 明細頁照片用 600px 縮圖；點開放大時先顯示同一張，再向後端要 1600px 換上（原檔與 PDF 報告不受影響）
 export function Photos({ d }) {
   const [zoom, setZoom] = useState(null); // { src, fileId }
-  const before = d.改善前照片網址 || d.改善前縮圖網址;
-  const after = d.改善後照片網址;
+  // 伺服器上的照片一律用照片ID 漸進載入（小縮圖 → 600px）；只有還在手機上的照片用 data: 網址
+  const before = d.改善前照片ID ? null : d.改善前照片網址 || d.改善前縮圖網址;
+  const after = d.改善後照片ID ? null : d.改善後照片網址;
   const open = (url, fileId) => e => { const src = url || e.target.src; if (src && src.startsWith && !src.endsWith('/')) setZoom({ src, fileId }); };
   return (
     <div class="pair">
-      <figure onClick={open(before, d.改善前照片ID)}>{before || d.改善前照片ID ? <Thumb url={before} fileId={d.改善前照片ID} cls="pimg" hold={d._preview} /> : <div class="nophoto">無照片</div>}<figcaption>改善前</figcaption></figure>
-      <figure onClick={open(after, d.改善後照片ID)}>{after || d.改善後照片ID ? <Thumb url={after} fileId={d.改善後照片ID} cls="pimg" hold={d._preview} /> : <div class="nophoto">尚未改善</div>}<figcaption>改善後</figcaption></figure>
+      <figure onClick={open(before, d.改善前照片ID)}>{before || d.改善前照片ID ? <Thumb url={before} fileId={d.改善前照片ID} cls="pimg" /> : <div class="nophoto">無照片</div>}<figcaption>改善前</figcaption></figure>
+      <figure onClick={open(after, d.改善後照片ID)}>{after || d.改善後照片ID ? <Thumb url={after} fileId={d.改善後照片ID} cls="pimg" /> : <div class="nophoto">尚未改善</div>}<figcaption>改善後</figcaption></figure>
       {zoom && <Zoom {...zoom} onClose={() => setZoom(null)} />}
     </div>
   );
@@ -83,10 +85,9 @@ export function Detail({ id }) {
     else { const c = await cachedDefect(id); if (c) setD(c); }
   }
   // 只有「登記」「改善」還在手機上時不能確認／編輯（那筆伺服器上還沒有或還沒到待確認）
-  // _preview：還在等伺服器的最新資料，先不給操作
-  const blocked = d._pending === '登記' || d._pending === '改善' || d._preview;
+  const blocked = d._pending === '登記' || d._pending === '改善';
   // 刪除：只限管理者、有網路、手機上沒有這筆的待上傳（沒有 ID 的舊列後端也會擋）
-  const canDelete = role === '管理者' && !ro && !d._preview && !d._pending && !d._conflict && !String(d.缺失ID).startsWith('NOID-');
+  const canDelete = role === '管理者' && !ro && !d._pending && !d._conflict && !String(d.缺失ID).startsWith('NOID-');
   async function del() {
     if (!navigator.onLine) return toast('刪除需要網路，請連線後再試', 'err');
     const label = `${d.棟 ? d.棟 + '棟 ' : ''}${d.戶別 || ''} ${d.窗號 || ''}`.trim();
@@ -113,7 +114,6 @@ export function Detail({ id }) {
         <div class="dhead"><StatusPill s={d.狀態} /><b>{d.棟 ? d.棟 + '棟 ' : ''}{d.戶別} {d.窗號}</b></div>
         {d._conflict ? <p class="err small">這筆在你修改之前已被別人改過，請到 <a href="#/queue">待上傳</a> 選擇要用哪個版本。</p>
           : d._pending && <p class="warn small">這筆的{PENDING_TEXT[d._pending] || d._pending}還在手機上，有網路時會自動上傳。</p>}
-        {d._preview && <p class="muted small">更新中…</p>}
         {d.離線 && !d._pending && <p class="warn small">離線中，顯示上次下載的資料{navigator.onLine ? '' : '；照片需連線才能顯示'}</p>}
         <Photos d={d} />
         <dl class="kv">{rows.map(([k, v]) => <><dt>{k}</dt><dd class={k === '退回原因' ? 'bad' : ''}>{v}</dd></>)}</dl>
@@ -222,7 +222,7 @@ export function Fix({ id }) {
         {d && <>
           <div class="dhead"><b>{d.棟 ? d.棟 + '棟 ' : ''}{d.戶別} {d.窗號}</b> {d.代碼} {d.代碼內容 || codeText(d.代碼)}</div>
           {d.退回原因 && <p class="warn">上次退回：{d.退回原因}</p>}
-          <figure class="ref"><Thumb url={d.改善前照片網址 || d.改善前縮圖網址} fileId={d.改善前照片ID} cls="pimg" /><figcaption>改善前</figcaption></figure>
+          <figure class="ref"><Thumb url={d.改善前照片ID ? null : d.改善前照片網址 || d.改善前縮圖網址} fileId={d.改善前照片ID} cls="pimg" /><figcaption>改善前</figcaption></figure>
         </>}
         {!d && !err && <Spinner />}
         <PhotoInput label="改善後照片" value={photo} onChange={setPhoto} />
