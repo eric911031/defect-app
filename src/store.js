@@ -14,6 +14,7 @@ const state = {
   online: navigator.onLine,
   syncing: false,
   toast: null,
+  photoLoading: 0,   // 正在向後端抓的照片張數（畫面上方顯示「照片載入中」）
   needLogin: false
 };
 const subs = new Set();
