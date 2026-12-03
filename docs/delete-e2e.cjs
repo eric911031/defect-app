@@ -38,7 +38,6 @@ async function firstDefect(page) {
   if ((await hdr.innerText()).includes('▸')) await hdr.click();
   await page.locator('button.row.defect').first().click();
   await page.waitForSelector('.dhead');
-  await page.waitForFunction(() => !document.body.innerText.includes('更新中…'), null, { timeout: 10000 }); // 等伺服器資料（預覽時不給操作）
   return { id: decodeURIComponent(page.url().split('#/defect/')[1]), n };
 }
 

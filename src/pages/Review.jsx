@@ -34,7 +34,7 @@ function ReviewCard({ item, onDone }) {
   const [d, setD] = useState(item);
   const [busy, setBusy] = useState(false);
   const [rejecting, setRejecting] = useState(false);
-  useEffect(() => { if (!item.改善後照片網址 && !item._pending && navigator.onLine) call('getDefect', { 缺失ID: item.缺失ID, 照片尺寸: PHOTO_SIZE.detail }).then(x => setD(o => ({ ...o, ...x }))).catch(() => {}); }, [item.缺失ID]);
+  useEffect(() => { if (!item.改善後照片網址 && !item._pending && navigator.onLine) call('getDefect', { 缺失ID: item.缺失ID, 照片尺寸: PHOTO_SIZE.list }).then(x => setD(o => ({ ...o, ...x }))).catch(() => {}); }, [item.缺失ID]);
   async function act(結果, 退回原因) {
     setBusy(true);
     // O4：離線也能確認／退回（存手機、有網路自動上傳）

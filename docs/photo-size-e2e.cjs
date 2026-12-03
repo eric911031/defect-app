@@ -1,5 +1,5 @@
 // 照片漸進式載入 E2E：正式建置 + 假後端（攔截 Apps Script 網址，照片模擬後端 2.5 秒、明細 3 秒）。確認
-//   清單用 100px 小縮圖、存在手機，重開清單不必等後端；明細立刻顯示（小縮圖模糊預覽），600px 到了再換上；
+//   清單用 100px 小縮圖、存在手機，重開清單不必等後端；明細立刻顯示（小縮圖、按鈕可按），600px 在背景抓到再換上；
 //   點開放大再抓 1600px。
 // npm run build && npx vite preview --port 4174
 // node docs/photo-size-e2e.cjs <截圖資料夾>
@@ -26,6 +26,7 @@ const calls = [];
     const req = JSON.parse(route.request().postData() || '{}');
     const { action, data = {} } = req;
     const t0 = Date.now();
+    const rec = { action, data, t0 }; calls.push(rec);
     let out = {};
     if (action === 'me') out = { Email: 'a@test', 姓名: '管理者', 角色: '管理者', 工地: [site], sessionToken: 'tok', sessionExp: null };
     else if (action === 'codes') out = [];
@@ -38,7 +39,7 @@ const calls = [];
       await new Promise(r => setTimeout(r, 2500));
       for (const id of data.檔案ID) out[id] = svg(id.split('/')[1], data.尺寸);
     }
-    calls.push({ action, data, t0, t1: Date.now() });
+    rec.t1 = Date.now();
     route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, data: out }) });
   });
   const page = await ctx.newPage();
@@ -78,22 +79,23 @@ const calls = [];
   const n2 = await page.locator('img.thumb').count();
   check('重開清單：縮圖從手機讀，1 秒內出現、沒有再向後端要', listMs < 1000 && calls.filter(c => c.action === 'photos' && c.data.尺寸 === 100).length === 0, `${listMs} ms，${n2} 張`);
 
-  // 明細：立刻顯示（手機上的資料＋模糊小縮圖），600px 到了再換上
+  // 明細：立刻顯示（手機上的資料＋小縮圖），按鈕立刻可按；600px 在背景抓到再換上
   calls.length = 0;
   const row = page.locator('button.row.defect').filter({ hasText: '待確認' }).first();
   t0 = Date.now();
   await (await row.count() ? row : page.locator('button.row.defect').first()).click();
-  await page.waitForSelector('.pair img');
+  await page.waitForFunction(() => document.querySelectorAll('.pair img').length === 2, null, { timeout: 5000 });
+  await page.waitForSelector('text=通過');
   const firstMs = Date.now() - t0;
-  const blurred = await page.locator('.pair img.blur').count();
-  check('明細 1 秒內就有照片（小縮圖模糊預覽）', firstMs < 1000 && blurred > 0, `${firstMs} ms，模糊 ${blurred} 張`);
+  const imgs = await page.locator('.pair img').count();
+  check('明細 1 秒內顯示照片（小縮圖）且「通過」按鈕可按', firstMs < 1000 && imgs === 2, `${firstMs} ms，照片 ${imgs} 張`);
   await page.screenshot({ path: path.join(OUT, 'photo-02-detail-preview.png') });
-  await page.waitForSelector('.pair img:not(.blur)', { timeout: 8000 });
-  await page.waitForFunction(() => !document.querySelector('.pair img.blur'), null, { timeout: 8000 });
+  const srcText = async () => (await page.locator('.pair img').evaluateAll(es => es.map(e => e.src))).map(u => Buffer.from(u.split(',')[1], 'base64').toString());
+  await page.waitForFunction(() => [...document.querySelectorAll('.pair img')].every(e => atob(e.src.split(',')[1]).includes('600px')), null, { timeout: 10000 });
   const sharpMs = Date.now() - t0;
   const gd = calls.find(c => c.action === 'getDefect');
-  check('明細 getDefect 帶 照片尺寸 600，到了換成清楚的', gd && gd.data.照片尺寸 === 600, `${sharpMs} ms 換成 600px`);
-  check('預覽期間沒有另外用 photos 抓 600px（不重複）', !calls.some(c => c.action === 'photos' && c.data.尺寸 === 600));
+  check('明細 getDefect 只要 100px（不等大圖）', gd && gd.data.照片尺寸 === 100, JSON.stringify(gd && gd.data));
+  check('600px 在背景抓到後換上', (await srcText()).every(t => t.includes('600px')), `${sharpMs} ms 換成 600px`);
   await page.screenshot({ path: path.join(OUT, 'photo-02-detail.png') });
   calls.length = 0;
   await page.locator('.pair figure').first().click();
