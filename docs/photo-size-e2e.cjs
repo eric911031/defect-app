@@ -57,6 +57,9 @@ const calls = [];
   // 展開前幾個樓層，讓畫面上出現多張縮圖
   const hdrs = page.locator('.grp-hdr');
   for (let i = 0; i < Math.min(4, await hdrs.count()); i++) { const h = hdrs.nth(i); if ((await h.innerText()).includes('▸')) await h.click(); }
+  const pl = await page.waitForSelector('.photo-loading', { timeout: 3000 }).then(e => e.innerText()).catch(() => '');
+  check('照片載入中提示：抓照片時顯示在上方', /照片載入中/.test(pl), pl);
+  await page.screenshot({ path: path.join(OUT, 'photo-00-loading.png') });
   await page.waitForSelector('img.thumb', { timeout: 10000 });
   await page.waitForTimeout(500);
   const ph = calls.filter(c => c.action === 'photos');
@@ -65,6 +68,7 @@ const calls = [];
   check('清單已顯示縮圖', await page.locator('img.thumb').count() > 0, String(await page.locator('img.thumb').count()));
   await page.screenshot({ path: path.join(OUT, 'photo-01-list.png') });
   await page.waitForTimeout(14000); // 背景預抓
+  check('照片都抓完後提示消失', await page.locator('.photo-loading').count() === 0, await page.locator('.photo-loading').count() ? await page.locator('.photo-loading').innerText() : '');
 
   // 重開 App：小縮圖從手機讀，不必等後端
   calls.length = 0;

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { useStore, toast, getState } from './store.js';
+import { useStore, toast, getState, setState } from './store.js';
 import { compressPhoto } from './photo.js';
 import { getPosition, checkRange, hasCoords } from './gps.js';
 import { cls, isReadOnly } from './util.js';
@@ -273,6 +273,21 @@ export function requestPhoto(id, size = PHOTO_SIZE.list) {
   return p;
 }
 
+const addLoading = n => setState(st => ({ photoLoading: Math.max(0, st.photoLoading + n) }));
+
+/** 畫面上方的「照片載入中」提示：有照片正在向後端抓時顯示（0.3 秒內抓完的不顯示，避免閃一下）。 */
+export function PhotoLoading() {
+  const n = useStore(s => s.photoLoading);
+  const [show, setShow] = useState(false);
+  useEffect(() => {
+    if (!n) { setShow(false); return; }
+    const t = setTimeout(() => setShow(true), 300);
+    return () => clearTimeout(t);
+  }, [n > 0]);
+  if (!n || !show) return null;
+  return <div class="photo-loading" role="status" aria-live="polite"><span class="spin-sm" />照片載入中（剩 {n} 張）</div>;
+}
+
 /** 背景先抓清單上的小縮圖（已在手機上的會略過）。 */
 export function prefetchTiny(ids) {
   for (const id of ids) if (id) requestPhoto(id, PHOTO_SIZE.list);
@@ -304,6 +319,7 @@ async function flushPhotos() {
   for (const { size, siteId, keys } of [...groups.values()].sort((a, b) => b.size - a.size)) {
     for (let i = 0; i < keys.length; i += 20) jobs.push({ size, siteId, chunk: keys.slice(i, i + 20) });
   }
+  addLoading(batch.size);
   const idOf = k => k.split('|').slice(2).join('|');
   const worker = async () => {
     for (let job; (job = jobs.shift());) {
@@ -317,6 +333,8 @@ async function flushPhotos() {
       } catch (e) {
         // 連線問題：不快取，之後恢復網路會重試
         chunk.forEach(k => settle(k, e && e.network ? OFFLINE : null));
+      } finally {
+        addLoading(-chunk.length);
       }
     }
   };
