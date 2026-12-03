@@ -242,29 +242,58 @@ export function Chips({ options, value, onChange, allowEmpty }) {
 
 export function Empty({ children }) { return <div class="empty">{children}</div>; }
 
-// 照片縮圖：沒有現成網址時，用 photos action 批次載入（每次最多 20 張，只載入捲到畫面上的）
-// 網頁只顯示縮圖（清單 200px、明細 600px、點開放大 1600px）；Drive 原檔不變，PDF 報告由後端另外抓。
-export const PHOTO_SIZE = { list: 200, detail: 600, zoom: 1600 };
-// 照片不存到手機（使用者決定只下載文字）：離線或載入失敗時顯示提示，恢復網路後自動重新載入。
+// 照片：漸進式載入。
+//   清單：100px 小縮圖，第一次從後端抓，之後存在手機（IndexedDB），再開清單直接顯示、不必等網路。
+//   明細：先顯示同一張小縮圖（模糊），再換 600px；點開放大才抓 1600px。
+// Drive 原檔不變，PDF 報告由後端另外抓。小縮圖在登出／換帳號時跟其他快取一起清掉。
+export const PHOTO_SIZE = { list: 100, detail: 600, zoom: 1600 };
 import { call } from './api.js';
+import { kv } from './db.js';
 const OFFLINE = Symbol('offline');
-const photoCache = new Map();
+const photoCache = new Map();   // key → Promise<網址|null|OFFLINE>
+const tinyMem = new Map();      // key → data URL（已知的小縮圖，同步可取）
 let pendingIds = new Map(), timer = null;
-// 照片ID 可能是 AppSheet 路徑字串（各工地可能重複），快取與請求都以「工地ID + 照片ID」區分
+const keyOf = (id, size) => size + '|' + (getState().site?.工地ID || '') + '|' + id;
+const storeKey = k => 'ph:' + k;
+const isTiny = size => size === PHOTO_SIZE.list;
+
+/** 已經在記憶體裡的小縮圖（明細頁先拿來當預覽）。 */
+export function tinyPhoto(id) { return tinyMem.get(keyOf(id, PHOTO_SIZE.list)) || null; }
+
+// 照片ID 可能是 AppSheet 路徑字串（各工地可能重複），快取與請求都以「尺寸 + 工地ID + 照片ID」區分
 export function requestPhoto(id, size = PHOTO_SIZE.list) {
-  if (!navigator.onLine) return Promise.resolve(OFFLINE);
-  const siteId = getState().site?.工地ID || '';
-  const key = size + '|' + siteId + '|' + id;
+  const key = keyOf(id, size);
   if (photoCache.has(key)) return photoCache.get(key);
+  // 小縮圖先查手機（離線也能顯示）；其他尺寸離線時不抓
+  if (!isTiny(size) && !navigator.onLine) return Promise.resolve(OFFLINE);
   const p = new Promise(resolve => { pendingIds.set(key, resolve); });
   photoCache.set(key, p);
   clearTimeout(timer);
-  timer = setTimeout(flushPhotos, 60);
+  timer = setTimeout(flushPhotos, 30);
   return p;
 }
+
+/** 背景先抓清單上的小縮圖（已在手機上的會略過）。 */
+export function prefetchTiny(ids) {
+  for (const id of ids) if (id) requestPhoto(id, PHOTO_SIZE.list);
+}
+
 async function flushPhotos() {
   const batch = pendingIds; pendingIds = new Map();
-  // 依尺寸＋工地分組，每次最多 20 張；各批同時送出（最多 3 批），不再一批等一批
+  const settle = (k, u) => {
+    if (u === OFFLINE || u === undefined) photoCache.delete(k); else photoCache.set(k, Promise.resolve(u));
+    if (u && typeof u === 'string' && k.startsWith(PHOTO_SIZE.list + '|')) tinyMem.set(k, u);
+    batch.get(k)(u === undefined ? OFFLINE : u);
+  };
+  // 1. 小縮圖：一次從手機讀出
+  const tinyKeys = [...batch.keys()].filter(k => k.startsWith(PHOTO_SIZE.list + '|'));
+  if (tinyKeys.length) {
+    const vals = await kv.getMany(tinyKeys.map(storeKey)).catch(() => []);
+    tinyKeys.forEach((k, i) => { if (vals[i]) { settle(k, vals[i]); batch.delete(k); } });
+  }
+  if (!batch.size) return;
+  if (!navigator.onLine) { for (const k of [...batch.keys()]) settle(k, OFFLINE); return; }
+  // 2. 其餘向後端要：依尺寸＋工地分組，每次最多 20 張；大圖優先，最多 4 批同時送出
   const groups = new Map();
   for (const key of batch.keys()) {
     const [size, siteId] = key.split('|', 2), g = size + '|' + siteId;
@@ -272,7 +301,7 @@ async function flushPhotos() {
     groups.get(g).keys.push(key);
   }
   const jobs = [];
-  for (const { size, siteId, keys } of groups.values()) {
+  for (const { size, siteId, keys } of [...groups.values()].sort((a, b) => b.size - a.size)) {
     for (let i = 0; i < keys.length; i += 20) jobs.push({ size, siteId, chunk: keys.slice(i, i + 20) });
   }
   const idOf = k => k.split('|').slice(2).join('|');
@@ -282,44 +311,59 @@ async function flushPhotos() {
       const ids = chunk.map(idOf);
       try {
         const r = await call('photos', { 檔案ID: ids, 尺寸: size, 工地ID: siteId || undefined });
-        chunk.forEach((k, j) => { const u = r[ids[j]] || null; photoCache.set(k, Promise.resolve(u)); batch.get(k)(u); });
+        const save = [];
+        chunk.forEach((k, j) => { const u = r[ids[j]] || null; if (u && isTiny(size)) save.push([storeKey(k), u]); settle(k, u); });
+        if (save.length) kv.setMany(save).catch(() => {});
       } catch (e) {
         // 連線問題：不快取，之後恢復網路會重試
-        chunk.forEach(k => { photoCache.delete(k); batch.get(k)(e && e.network ? OFFLINE : null); });
+        chunk.forEach(k => settle(k, e && e.network ? OFFLINE : null));
       }
     }
   };
-  await Promise.all([worker(), worker(), worker()]);
+  await Promise.all([worker(), worker(), worker(), worker()]);
 }
 const isRemote = u => typeof u === 'string' && /^https?:/i.test(u);
-export function Thumb({ url, fileId, cls: c = 'thumb', size }) {
+export function Thumb({ url, fileId, cls: c = 'thumb', size, hold }) {
   const ref = useRef();
   const online = useStore(s => s.online);
-  const [src, setSrc] = useState(url || null);
+  const big = c !== 'thumb';
+  const want = size || (big ? PHOTO_SIZE.detail : PHOTO_SIZE.list);
+  // 大圖還沒到之前，先用手機上的小縮圖頂著（模糊顯示）
+  const [src, setSrc] = useState(url || (big && fileId ? tinyPhoto(fileId) : null));
+  const [blur, setBlur] = useState(!url);
   const [off, setOff] = useState(false);   // 離線中，照片需連線
   const [fail, setFail] = useState(false); // 有網路但載不到
   useEffect(() => {
     setFail(false);
     if (url) {
       // 遠端網址離線時載不到；本機（data:）照片照常顯示
-      setSrc(url); setOff(isRemote(url) && !navigator.onLine);
+      setSrc(url); setBlur(false); setOff(isRemote(url) && !navigator.onLine);
       return;
     }
     if (!fileId || !ref.current) return;
     setOff(false);
-    let live = true;
+    let live = true, gotBig = false;
+    if (big) {
+      // 明細：小縮圖馬上顯示（手機上有就不用等網路），大圖到了再換上
+      requestPhoto(fileId, PHOTO_SIZE.list).then(u => { if (live && !gotBig && typeof u === 'string') { setSrc(u); setBlur(true); } });
+      if (hold) return () => { live = false; };
+    }
     const io = new IntersectionObserver(es => {
       if (es.some(e => e.isIntersecting)) {
         io.disconnect();
-        requestPhoto(fileId, size || (c === 'thumb' ? PHOTO_SIZE.list : PHOTO_SIZE.detail)).then(u => { if (!live) return; if (u === OFFLINE) { setOff(true); setSrc(null); } else { setSrc(u); setOff(false); if (!u) setFail(true); } });
+        requestPhoto(fileId, want).then(u => {
+          if (!live) return;
+          if (u === OFFLINE) { setOff(!big || !tinyPhoto(fileId)); if (!big) setSrc(null); }
+          else if (u) { gotBig = true; setSrc(u); setBlur(false); setOff(false); }
+          else if (!big || !tinyPhoto(fileId)) { setSrc(null); setFail(true); }
+        });
       }
-    }, { rootMargin: '200px' });
+    }, { rootMargin: '300px' });
     io.observe(ref.current);
     return () => { live = false; io.disconnect(); };
-  }, [url, fileId, online]);
-  const big = c !== 'thumb';
+  }, [url, fileId, online, hold]);
   if (!url && !fileId) return <span class={c + ' none'}>無照片</span>;
   if (off) return <span ref={ref} class={c + ' none off'} title="離線中，照片需連線才能顯示">{big ? '離線中，照片需連線才能顯示' : '離線'}</span>;
-  if (src) return <img ref={ref} class={c} src={src} loading="lazy" alt="" onError={() => { if (!navigator.onLine) setOff(true); else { setSrc(null); setFail(true); } }} />;
+  if (src) return <img ref={ref} class={c + (big && blur ? ' blur' : '')} src={src} alt="" onError={() => { if (!navigator.onLine) setOff(true); else { setSrc(null); setFail(true); } }} />;
   return <span ref={ref} class={c + ' none'}>{fail ? (big ? '照片載入失敗' : '失敗') : '…'}</span>;
 }

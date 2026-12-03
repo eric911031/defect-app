@@ -35,7 +35,13 @@ export const kv = {
   async get(key) { const db = await open(); return reqP(db.transaction('kv').objectStore('kv').get(key)); },
   async set(key, val) { return tx('kv', 'readwrite', s => { s.put(val, key); }); },
   async del(key) { return tx('kv', 'readwrite', s => { s.delete(key); }); },
-  async clear() { return tx('kv', 'readwrite', s => { s.clear(); }); }
+  async clear() { return tx('kv', 'readwrite', s => { s.clear(); }); },
+  // 一次讀多個 key（同一個 transaction，清單縮圖用）
+  async getMany(keys) {
+    const db = await open(), st = db.transaction('kv').objectStore('kv');
+    return Promise.all(keys.map(k => reqP(st.get(k)).catch(() => undefined)));
+  },
+  async setMany(entries) { return tx('kv', 'readwrite', s => { for (const [k, v] of entries) s.put(v, k); }); }
 };
 
 export const queueStore = {

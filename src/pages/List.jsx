@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { useStore } from '../store.js';
-import { Header, Spinner, StatusPill, Chips, Empty, Thumb } from '../components.jsx';
+import { Header, Spinner, StatusPill, Chips, Empty, Thumb, prefetchTiny } from '../components.jsx';
 import { loadDefects, cachedDefects, codeText } from '../data.js';
 import { onSent } from '../queue.js';
 import { fmtDateTime } from '../offline.js';
@@ -46,6 +46,12 @@ export function List() {
   }, [site.工地ID, st, tick]);
 
   const items = res?.items || [];
+  // 畫面上的縮圖先載；之後背景把前 200 筆的小縮圖（含改善後）也抓好存手機，點進明細就有預覽
+  useEffect(() => {
+    if (!res || res.fromCache || !navigator.onLine) return;
+    const t = setTimeout(() => prefetchTiny(res.items.slice(0, 200).flatMap(d => [d.改善前照片ID, d.改善後照片ID])), 1500);
+    return () => clearTimeout(t);
+  }, [res]);
   const blds = useMemo(() => [...new Set(items.map(d => d.棟).filter(Boolean))].sort(), [items]);
   // 依「棟 › 樓層 › 戶別」分組；樓層由戶別自動解析（2A1 → 2F）
   const parsed = useMemo(() => { const lu = detectLetterUnits(items.map(d => d.戶別)); return items.map(d => ({ d, p: parseUnit(d.戶別, lu) })); }, [items]);

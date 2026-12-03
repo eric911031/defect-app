@@ -1,5 +1,6 @@
-// 照片縮圖尺寸 E2E：正式建置 + 假後端（攔截 Apps Script 網址），確認
-//   清單用 200px、多批同時送出；明細 getDefect 帶 照片尺寸 600；點開放大再抓 1600px。
+// 照片漸進式載入 E2E：正式建置 + 假後端（攔截 Apps Script 網址，照片模擬後端 2.5 秒、明細 3 秒）。確認
+//   清單用 100px 小縮圖、存在手機，重開清單不必等後端；明細立刻顯示（小縮圖模糊預覽），600px 到了再換上；
+//   點開放大再抓 1600px。
 // npm run build && npx vite preview --port 4174
 // node docs/photo-size-e2e.cjs <截圖資料夾>
 const { chromium, devices } = require('playwright');
@@ -30,10 +31,11 @@ const calls = [];
     else if (action === 'codes') out = [];
     else if (action === 'listDefects') out = { items, total: items.length, 頁: 1, 每頁: 1000, serverTime: '2026-11-30T00:00:00', ids: items.map(d => d.缺失ID) };
     else if (action === 'getDefect') {
+      await new Promise(r => setTimeout(r, 3000));
       const d = items.find(x => x.缺失ID === data.缺失ID); const s = data.照片尺寸 || 1600;
       out = { ...d, 改善前照片網址: svg('前', s), 改善後照片網址: d.改善後照片ID ? svg('後', s) : null };
     } else if (action === 'photos') {
-      await new Promise(r => setTimeout(r, 800));
+      await new Promise(r => setTimeout(r, 2500));
       for (const id of data.檔案ID) out[id] = svg(id.split('/')[1], data.尺寸);
     }
     calls.push({ action, data, t0, t1: Date.now() });
@@ -54,20 +56,44 @@ const calls = [];
   // 展開前幾個樓層，讓畫面上出現多張縮圖
   const hdrs = page.locator('.grp-hdr');
   for (let i = 0; i < Math.min(4, await hdrs.count()); i++) { const h = hdrs.nth(i); if ((await h.innerText()).includes('▸')) await h.click(); }
-  await page.waitForTimeout(2500);
+  await page.waitForSelector('img.thumb', { timeout: 10000 });
+  await page.waitForTimeout(500);
   const ph = calls.filter(c => c.action === 'photos');
-  check('清單縮圖用 200px', ph.length > 0 && ph.every(c => c.data.尺寸 === 200), JSON.stringify(ph.map(c => [c.data.尺寸, c.data.檔案ID.length])));
+  check('清單縮圖用 100px', ph.length > 0 && ph.every(c => c.data.尺寸 === 100), JSON.stringify(ph.map(c => [c.data.尺寸, c.data.檔案ID.length])));
   if (ph.length > 1) check('多批照片同時送出（不是一批等一批）', ph[1].t0 < ph[0].t1, `${ph[1].t0 - ph[0].t0} ms 後送第二批`);
   check('清單已顯示縮圖', await page.locator('img.thumb').count() > 0, String(await page.locator('img.thumb').count()));
   await page.screenshot({ path: path.join(OUT, 'photo-01-list.png') });
+  await page.waitForTimeout(14000); // 背景預抓
 
-  // 明細
+  // 重開 App：小縮圖從手機讀，不必等後端
+  calls.length = 0;
+  await page.reload();
+  await page.waitForSelector('.tabs');
+  let t0 = Date.now();
+  await page.click('.tabs >> text=清單');
+  await page.waitForSelector('.grp-hdr', { timeout: 15000 });
+  for (let i = 0; i < Math.min(4, await hdrs.count()); i++) { const h = hdrs.nth(i); if ((await h.innerText()).includes('▸')) await h.click(); }
+  await page.waitForSelector('img.thumb');
+  const listMs = Date.now() - t0;
+  const n2 = await page.locator('img.thumb').count();
+  check('重開清單：縮圖從手機讀，1 秒內出現、沒有再向後端要', listMs < 1000 && calls.filter(c => c.action === 'photos' && c.data.尺寸 === 100).length === 0, `${listMs} ms，${n2} 張`);
+
+  // 明細：立刻顯示（手機上的資料＋模糊小縮圖），600px 到了再換上
   calls.length = 0;
   const row = page.locator('button.row.defect').filter({ hasText: '待確認' }).first();
+  t0 = Date.now();
   await (await row.count() ? row : page.locator('button.row.defect').first()).click();
   await page.waitForSelector('.pair img');
+  const firstMs = Date.now() - t0;
+  const blurred = await page.locator('.pair img.blur').count();
+  check('明細 1 秒內就有照片（小縮圖模糊預覽）', firstMs < 1000 && blurred > 0, `${firstMs} ms，模糊 ${blurred} 張`);
+  await page.screenshot({ path: path.join(OUT, 'photo-02-detail-preview.png') });
+  await page.waitForSelector('.pair img:not(.blur)', { timeout: 8000 });
+  await page.waitForFunction(() => !document.querySelector('.pair img.blur'), null, { timeout: 8000 });
+  const sharpMs = Date.now() - t0;
   const gd = calls.find(c => c.action === 'getDefect');
-  check('明細 getDefect 帶 照片尺寸 600', gd && gd.data.照片尺寸 === 600, JSON.stringify(gd && gd.data));
+  check('明細 getDefect 帶 照片尺寸 600，到了換成清楚的', gd && gd.data.照片尺寸 === 600, `${sharpMs} ms 換成 600px`);
+  check('預覽期間沒有另外用 photos 抓 600px（不重複）', !calls.some(c => c.action === 'photos' && c.data.尺寸 === 600));
   await page.screenshot({ path: path.join(OUT, 'photo-02-detail.png') });
   calls.length = 0;
   await page.locator('.pair figure').first().click();
