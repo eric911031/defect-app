@@ -22,7 +22,7 @@ const calls = [];
 (async () => {
   const browser = await chromium.launch();
   const ctx = await browser.newContext({ ...devices['iPhone 13'], deviceScaleFactor: 2 });
-  await ctx.route(/script\.google\.com/, async route => {
+  const handler = async route => {
     const req = JSON.parse(route.request().postData() || '{}');
     const { action, data = {} } = req;
     const t0 = Date.now();
@@ -41,7 +41,8 @@ const calls = [];
     }
     rec.t1 = Date.now();
     route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, data: out }) });
-  });
+  };
+  await ctx.route(/script\.google\.com/, handler);
   const page = await ctx.newPage();
   page.on('pageerror', e => results.push('PAGEERROR ' + e.message));
   await page.goto(BASE);
@@ -67,7 +68,10 @@ const calls = [];
   if (ph.length > 1) check('多批照片同時送出（不是一批等一批）', ph[1].t0 < ph[0].t1, `${ph[1].t0 - ph[0].t0} ms 後送第二批`);
   check('清單已顯示縮圖', await page.locator('img.thumb').count() > 0, String(await page.locator('img.thumb').count()));
   await page.screenshot({ path: path.join(OUT, 'photo-01-list.png') });
-  await page.waitForTimeout(14000); // 背景預抓
+  await page.waitForTimeout(16000); // 閒置：背景預載整個工地的小縮圖
+  const want = new Set(items.flatMap(d => [d.改善前照片ID, d.改善後照片ID]).filter(Boolean));
+  const got = new Set(calls.filter(c => c.action === 'photos' && c.data.尺寸 === 100).flatMap(c => c.data.檔案ID));
+  check('閒置時背景預載整個工地（含沒展開的樓層）', [...want].every(id => got.has(id)), `${got.size}/${want.size} 張`);
   check('照片都抓完後提示消失', await page.locator('.photo-loading').count() === 0, await page.locator('.photo-loading').count() ? await page.locator('.photo-loading').innerText() : '');
 
   // 重開 App：小縮圖從手機讀，不必等後端
@@ -81,6 +85,11 @@ const calls = [];
   await page.waitForSelector('img.thumb');
   const listMs = Date.now() - t0;
   const n2 = await page.locator('img.thumb').count();
+  { // 背景預載過的、從沒展開過的樓層：一展開就有縮圖
+    const h = hdrs.nth(8); t0 = Date.now(); await h.click();
+    await page.waitForFunction(() => [...document.querySelectorAll('.grp')].some(g => g.querySelector('.grp-hdr').innerText.includes('▾') && g.querySelector('img.thumb')), null, { timeout: 5000 }).catch(() => {});
+    check('沒展開過的樓層：展開後縮圖直接從手機顯示', Date.now() - t0 < 1000 && calls.filter(c => c.action === 'photos').length === 0, `${Date.now() - t0} ms`);
+  }
   check('重開清單：縮圖從手機讀，1 秒內出現、沒有再向後端要', listMs < 1000 && calls.filter(c => c.action === 'photos' && c.data.尺寸 === 100).length === 0, `${listMs} ms，${n2} 張`);
 
   // 明細：立刻顯示（手機上的資料＋小縮圖），按鈕立刻可按；600px 在背景抓到再換上
@@ -110,6 +119,43 @@ const calls = [];
   const zsrc = await page.locator('.zoom img').getAttribute('src');
   check('放大後換成 1600px 圖', Buffer.from(zsrc.split(',')[1], 'base64').toString().includes('1600px'));
   await page.screenshot({ path: path.join(OUT, 'photo-03-zoom.png') });
+
+  // 新手機（沒有任何快取）：背景預載期間，使用者操作優先
+  {
+    const ctx2 = await browser.newContext({ ...devices['iPhone 13'], deviceScaleFactor: 1 });
+    await ctx2.route(/script\.google\.com/, handler);
+    const p2 = await ctx2.newPage();
+    await p2.goto(BASE);
+    await p2.evaluate(() => {
+      localStorage.setItem('auth', JSON.stringify({ kind: 'google', sessionToken: 'tok', email: 'a@test', exp: null }));
+      localStorage.setItem('siteId', 'S01');
+      localStorage.setItem('a2hsHideUntil', String(Date.now() + 864e5));
+    });
+    await p2.reload();
+    await p2.waitForSelector('.tabs');
+    await p2.click('.tabs >> text=清單');
+    await p2.waitForSelector('.grp-hdr', { timeout: 15000 });
+    calls.length = 0;
+    // 一直在操作（每 0.4 秒捲動一次）：背景不送新的請求
+    const tA = Date.now();
+    for (let i = 0; i < 20; i++) { await p2.mouse.wheel(0, i % 2 ? 120 : -120); await p2.waitForTimeout(400); }
+    const during = calls.filter(c => c.action === 'photos' && c.t0 > tA);
+    check('使用者持續操作時，背景不抓照片', during.length === 0, `${during.length} 個請求`);
+    // 停手後背景開始抓
+    await p2.waitForFunction(() => window.__bgPhotos && window.__bgPhotos().done > 0, null, { timeout: 15000 }).catch(() => {});
+    const prog = await p2.evaluate(() => window.__bgPhotos());
+    check('停手約 3 秒後，背景開始預載', prog.done > 0, JSON.stringify(prog));
+    // 背景還在跑時展開最後一個樓層：它的縮圖馬上另外送出，不排在背景後面
+    const last = p2.locator('.grp-hdr').last();
+    const n0 = calls.length; const tB = Date.now();
+    await last.click();
+    await p2.waitForFunction(() => { const g = [...document.querySelectorAll('.grp')].pop(); return g && g.querySelectorAll('img.thumb').length > 0 && !g.querySelector('.thumb.none'); }, null, { timeout: 10000 });
+    const ms = Date.now() - tB;
+    const left = (await p2.evaluate(() => window.__bgPhotos())).left;
+    check('背景預載中展開樓層：縮圖優先送出，一個請求時間內就出現', ms < 4000, `${ms} ms（後端每批 2.5 秒），當時背景還剩 ${left} 張`);
+    await p2.screenshot({ path: path.join(OUT, 'photo-04-bg-priority.png') });
+    await ctx2.close();
+  }
   await browser.close();
   console.log(results.join('\n'));
   process.exit(results.some(r => !r.startsWith('PASS')) ? 1 : 0);
