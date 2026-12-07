@@ -17,7 +17,18 @@ async function mockCall(action, data) {
   return mockMod.handle(action, data, auth.token());
 }
 
-export async function call(action, data = {}) {
+// 正在進行中的 API 請求數（背景預載的不算），背景預載用來判斷使用者是否正在等資料
+let busy = 0;
+export const apiBusy = () => busy;
+
+// opts.background：背景預載用，不計入 apiBusy
+export async function call(action, data = {}, opts = {}) {
+  if (opts.background) return callRaw(action, data);
+  busy++;
+  try { return await callRaw(action, data); } finally { busy--; }
+}
+
+async function callRaw(action, data) {
   // DEV_TOOLS 是建置時常數：正式建置會把假資料整段移除
   if (DEV_TOOLS && config.mock) return mockCall(action, data);
   if (!navigator.onLine) throw new ApiError('NETWORK', '目前沒有網路', true);

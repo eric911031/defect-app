@@ -247,8 +247,9 @@ export function Empty({ children }) { return <div class="empty">{children}</div>
 //   明細：先顯示同一張小縮圖，背景抓 600px 到了再換上；點開放大才抓 1600px。
 // Drive 原檔不變，PDF 報告由後端另外抓。小縮圖在登出／換帳號時跟其他快取一起清掉。
 export const PHOTO_SIZE = { list: 100, detail: 600, zoom: 1600 };
-import { call } from './api.js';
+import { call, apiBusy } from './api.js';
 import { kv } from './db.js';
+import { allLocalDefects } from './data.js';
 const OFFLINE = Symbol('offline');
 const photoCache = new Map();   // key → Promise<網址|null|OFFLINE>
 const tinyMem = new Map();      // key → data URL（已知的小縮圖，同步可取）
@@ -288,10 +289,82 @@ export function PhotoLoading() {
   return <div class="photo-loading" role="status" aria-live="polite"><span class="spin-sm" />照片載入中（剩 {n} 張）</div>;
 }
 
-/** 背景先抓清單上的小縮圖（已在手機上的會略過）。 */
-export function prefetchTiny(ids) {
-  for (const id of ids) if (id) requestPhoto(id, PHOTO_SIZE.list);
+// ---- 閒置時在背景預載整個工地的小縮圖 ----
+// 規則（使用者操作第一優先）：
+//   - 只在閒置時抓：最近 2.5 秒內沒有點擊／捲動／打字、App 在前景、有網路
+//   - 使用者正在等的東西（畫面上的照片、清單、明細等任何 API 請求）都還沒完成時先暫停
+//   - 一次只送一批（20 張），批與批之間留空檔；使用者要看的照片另外立刻送出，不排在背景後面
+//   - 背景正在抓的照片，畫面需要時直接共用同一個請求，不重抓
+//   - 不顯示「照片載入中」提示；抓好的存手機，之後看清單／明細都不用等
+const BG_IDLE_MS = 2500, BG_GAP_MS = 400, BG_BATCH = 20;
+const bg = { siteId: '', queue: [], running: false, timer: null, done: 0 };
+let lastInput = 0;
+if (typeof window !== 'undefined') {
+  for (const ev of ['pointerdown', 'touchstart', 'keydown', 'wheel', 'scroll'])
+    window.addEventListener(ev, () => { lastInput = Date.now(); }, { passive: true, capture: true });
 }
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const fgBusy = () => pendingIds.size > 0 || getState().photoLoading > 0 || apiBusy() > 0;
+const bgPaused = () => !navigator.onLine || document.visibilityState === 'hidden' || fgBusy() || Date.now() - lastInput < BG_IDLE_MS;
+const ORDER = { 未改善: 0, 待確認: 1, 已結案: 2 };
+
+/** 排程背景預載目前工地的小縮圖（切換工地、清單更新後呼叫；重複呼叫會合併）。 */
+export function startPhotoPrefetch(delay = 3000) {
+  clearTimeout(bg.timer);
+  bg.timer = setTimeout(() => buildQueue().catch(() => {}), delay);
+}
+
+async function buildQueue() {
+  const siteId = getState().site?.工地ID;
+  if (!siteId || !getState().user) return;
+  const items = (await allLocalDefects(siteId)).sort((a, b) => (ORDER[a.狀態] ?? 3) - (ORDER[b.狀態] ?? 3));
+  const ids = [...new Set(items.flatMap(d => [d.改善前照片ID, d.改善後照片ID]).filter(Boolean))];
+  const keyFor = id => PHOTO_SIZE.list + '|' + siteId + '|' + id;
+  const stored = await kv.getMany(ids.map(id => storeKey(keyFor(id)))).catch(() => []);
+  const need = ids.filter((id, i) => !stored[i] && !photoCache.has(keyFor(id)));
+  if (getState().site?.工地ID !== siteId) return;
+  bg.siteId = siteId; bg.queue = need; bg.done = 0;
+  pump();
+}
+
+async function pump() {
+  if (bg.running) return;
+  bg.running = true;
+  try {
+    while (bg.queue.length) {
+      if (getState().site?.工地ID !== bg.siteId || !getState().user) { bg.queue = []; break; }
+      if (bgPaused()) { await sleep(800); continue; }
+      const siteId = bg.siteId, keyFor = id => PHOTO_SIZE.list + '|' + siteId + '|' + id;
+      const ids = [];
+      while (ids.length < BG_BATCH && bg.queue.length) { const id = bg.queue.shift(); if (!photoCache.has(keyFor(id))) ids.push(id); }
+      if (!ids.length) continue;
+      // 先登記成「抓取中」，畫面這時要看同一張就直接等這個請求
+      const resolvers = new Map();
+      for (const id of ids) photoCache.set(keyFor(id), new Promise(r => resolvers.set(keyFor(id), r)));
+      try {
+        const r = await call('photos', { 檔案ID: ids, 尺寸: PHOTO_SIZE.list, 工地ID: siteId }, { background: true });
+        const save = [];
+        for (const id of ids) {
+          const k = keyFor(id), u = r[id] || null;
+          photoCache.set(k, Promise.resolve(u));
+          if (u) { tinyMem.set(k, u); save.push([storeKey(k), u]); }
+          resolvers.get(k)(u);
+        }
+        if (save.length) await kv.setMany(save).catch(() => {});
+        bg.done += ids.length;
+      } catch (e) {
+        // 失敗：放回佇列尾端（網路問題）或略過（其他錯誤），畫面上的照片照常自己重抓
+        for (const id of ids) { const k = keyFor(id); photoCache.delete(k); resolvers.get(k)(e && e.network ? OFFLINE : null); }
+        if (e && e.network) { bg.queue.push(...ids); await sleep(5000); }
+      }
+      await sleep(BG_GAP_MS);
+    }
+  } finally { bg.running = false; }
+}
+
+/** 測試／除錯用：背景預載進度。 */
+export const bgPhotoProgress = () => ({ left: bg.queue.length, done: bg.done, running: bg.running });
+if (typeof window !== 'undefined') window.__bgPhotos = bgPhotoProgress;
 
 async function flushPhotos() {
   const batch = pendingIds; pendingIds = new Map();

@@ -112,3 +112,12 @@ export async function swr(key, fetcher, onData) {
     if (!cached) throw e;
   }
 }
+
+// 手機上這個工地所有已知的缺失（離線資料＋各狀態清單快取，依缺失ID 去重），背景預載照片用
+export async function allLocalDefects(siteId) {
+  const map = new Map();
+  const add = list => { for (const d of list || []) if (d && d.缺失ID && !map.has(d.缺失ID)) map.set(d.缺失ID, d); };
+  add((await getSiteData(siteId))?.items);
+  for (const st of ['未改善', '待確認', 'all', '已結案']) add((await kv.get(defectsKey(siteId, st === 'all' ? '' : st)).catch(() => null))?.items);
+  return [...map.values()];
+}

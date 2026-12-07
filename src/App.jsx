@@ -10,7 +10,7 @@ import { startAutoSync, flush } from './queue.js';
 import { autoUpdate, getMeta } from './offline.js';
 import { errText } from './api.js';
 import { isReadOnly } from './util.js';
-import { Toast, TabBar, Spinner, PhotoLoading } from './components.jsx';
+import { Toast, TabBar, Spinner, PhotoLoading, startPhotoPrefetch } from './components.jsx';
 import { Login } from './pages/Login.jsx';
 import { Sites, selectSite } from './pages/Sites.jsx';
 import { Register } from './pages/Register.jsx';
@@ -74,6 +74,8 @@ export function App() {
     }
   }
   useEffect(() => { start(); }, []);
+  // 選好工地後，閒置時在背景預載這個工地的照片小縮圖（不必等使用者展開樓層）
+  useEffect(() => { if (boot === 'ready' && user && site?.工地ID) startPhotoPrefetch(5000); }, [boot, user?.Email, site?.工地ID]);
 
   // S3：設定頁在開發／示範建置隨時可開；正式建置只有管理者登入後才能開
   if (route.path === '/settings' && DEV_TOOLS) return <><Settings /><Toast /></>;
