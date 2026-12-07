@@ -10,7 +10,7 @@ import { startAutoSync, flush } from './queue.js';
 import { autoUpdate, getMeta } from './offline.js';
 import { errText } from './api.js';
 import { isReadOnly } from './util.js';
-import { Toast, TabBar, Spinner } from './components.jsx';
+import { Toast, TabBar, Spinner, PhotoLoading } from './components.jsx';
 import { Login } from './pages/Login.jsx';
 import { Sites, selectSite } from './pages/Sites.jsx';
 import { Register } from './pages/Register.jsx';
@@ -104,6 +104,7 @@ export function App() {
     <div class="app">
       {page}
       {site && p0 !== 'sites' && <TabBar path={route.path} />}
+      <PhotoLoading />
       <Toast />
     </div>
   );
